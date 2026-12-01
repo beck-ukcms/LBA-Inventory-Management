@@ -1,5 +1,5 @@
 ================================================================
-GIT COMMIT: 8e6b6728ef3cf66df8bf95e40d847708d5bebed0
+GIT COMMIT: b070b7baeffb310fc163862451d190dfc2e54dc4
 ================================================================
 
 ================================================================
@@ -4022,6 +4022,123 @@ FILE: AppReconciliation.html
 -->
 <section id="reconciliation-screen" class="screen"><div class="section-title"><div><h2>Reconciliation</h2><p class="muted">PT and Paper physical inventory.</p></div><button class="btn secondary" onclick="showScreen('admin-screen')">Back</button></div><div class="panel"><div class="actions"><button class="btn" onclick="openPTReconciliation()">Pulltabs</button><button class="btn" onclick="openPaperReconciliation()">Paper</button></div><p class="muted">Choose an inventory type to open its reconciliation workspace.</p></div></section>
 <script>function openReconciliation(){showScreen('reconciliation-screen')}</script>
+
+
+================================================================
+FILE: ArchivedSessionsBackfillV210.js
+================================================================
+
+/**
+ * ArchivedSessionsBackfillV210.js
+ * One-time preview/import for five specifically approved archived sessions.
+ * Remove this file after the backfill is verified.
+ */
+const V210_BACKFILL_SESSIONS = [
+  {date: '2026-11-06', type: 'Friday'},
+  {date: '2026-11-08', type: 'Sunday'},
+  {date: '2026-11-19', type: 'Thursday'},
+  {date: '2026-11-20', type: 'Friday'},
+  {date: '2026-11-22', type: 'Sunday'}
+];
+
+function previewV210ArchivedSessionBackfill() {
+  return buildV210ArchivedSessionBackfill_(false);
+}
+
+function runV210ArchivedSessionBackfill() {
+  const lock = LockService.getDocumentLock();
+  lock.waitLock(30000);
+  try {
+    return buildV210ArchivedSessionBackfill_(true);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function buildV210ArchivedSessionBackfill_(writeRecords) {
+  const registry = getPaperworkSessionsRegistry_();
+  const registryRecords = getPaperworkSessionRecords_(registry);
+  const existingSessionIds = new Set(
+    getArchivedSessions_().map((row) => String(row.Session_ID))
+  );
+  const results = V210_BACKFILL_SESSIONS.map((specification) => {
+    const date = parsePaperworkIsoDate_(specification.date);
+    const matches = registryRecords.filter((record) => {
+      return record.date &&
+        formatPaperworkIsoDate_(record.date) === specification.date &&
+        record.label === specification.type;
+    });
+    if (matches.length !== 1) {
+      return backfillFailure_(specification, `Expected one Sign-In Sessions row; found ${matches.length}.`);
+    }
+    const sessionId = matches[0].sessionId;
+    if (existingSessionIds.has(String(sessionId))) {
+      return backfillFailure_(specification, `Session ${sessionId} already exists in archived Sessions.`);
+    }
+    const spreadsheetId = findArchivedPaperworkSpreadsheetId_(date);
+    if (!spreadsheetId) {
+      return backfillFailure_(specification, 'Exactly one archived paperwork spreadsheet was not found.');
+    }
+    try {
+      const spreadsheet = SpreadsheetApp.openById(spreadsheetId);
+      const summary = readArchivedSessionSummary_(spreadsheet);
+      const salesByGame = getArchivedSessionPTSalesFromTransactions_(sessionId);
+      const record = {
+        Session_ID: sessionId,
+        Session_Date: date,
+        Session_Type: specification.type,
+        Archived_At: getArchivedPaperworkTimestampV210_(date),
+        Attendance: summary.attendance,
+        PT_Tickets_Sold: summary.ptTicketsSold,
+        Est_Partner_Sharing: summary.partnerSharing,
+        Est_LBA_Profit: summary.lbaProfit,
+        PT_Sales_By_Game_JSON: JSON.stringify(salesByGame),
+        Source_Spreadsheet_ID: spreadsheetId
+      };
+      if (writeRecords) {
+        appendArchivedSession_(record);
+        existingSessionIds.add(String(sessionId));
+      }
+      return {
+        ok: true,
+        action: writeRecords ? 'imported' : 'preview',
+        date: specification.date,
+        type: specification.type,
+        record: record
+      };
+    } catch (error) {
+      return backfillFailure_(specification, error.message);
+    }
+  });
+  return {
+    ok: results.every((result) => result.ok),
+    mode: writeRecords ? 'import' : 'preview',
+    results: results
+  };
+}
+
+function getArchivedPaperworkTimestampV210_(date) {
+  const archiveRoot = DriveApp.getFolderById(PAPERWORK_CONFIG.archiveFolderId);
+  const quarterFolders = collectPaperworkIterator_(
+    archiveRoot.getFoldersByName(getPaperworkArchiveQuarterName_(date))
+  );
+  if (quarterFolders.length !== 1) throw new Error('Archive quarter folder is ambiguous.');
+  const sessionFolders = collectPaperworkIterator_(
+    quarterFolders[0].getFoldersByName(formatPaperworkMMDDYY_(date))
+  );
+  if (sessionFolders.length !== 1) throw new Error('Archived session folder is ambiguous.');
+  return sessionFolders[0].getDateCreated();
+}
+
+function backfillFailure_(specification, message) {
+  return {
+    ok: false,
+    action: 'skipped',
+    date: specification.date,
+    type: specification.type,
+    message: message
+  };
+}
 
 
 ================================================================
@@ -9014,8 +9131,11 @@ function generatePaperworkSessionId_(date) {
 
 function listManagedPaperworkSessions_() {
   const registry = getPaperworkSessionsRegistry_();
+  const todayTime = paperworkDateOnlyTime_(paperworkToday_());
   return getPaperworkSessionRecords_(registry)
-    .filter((record) => record.date)
+    .filter((record) => {
+      return record.date && paperworkDateOnlyTime_(record.date) >= todayTime;
+    })
     .map((record) => ({
       sessionId: record.sessionId,
       date: formatPaperworkIsoDate_(record.date),
@@ -9912,7 +10032,7 @@ FILE: Schema.js
  */
 
 const INVENTORY_SCHEMA_V1 = Object.freeze({
-  version: '2.0',
+  version: '2.1',
   tableRows: 500,
 
   sheets: Object.freeze({
@@ -10055,7 +10175,7 @@ const INVENTORY_SCHEMA_V1 = Object.freeze({
         'Session_Type',
         'Archived_At',
         'Attendance',
-        'PT_Deals_Sold',
+        'PT_Tickets_Sold',
         'Est_Partner_Sharing',
         'Est_LBA_Profit',
         'PT_Sales_By_Game_JSON',
@@ -10066,7 +10186,7 @@ const INVENTORY_SCHEMA_V1 = Object.freeze({
         Session_Type: ['Thursday', 'Friday', 'Sunday'],
       },
       checkboxes: [],
-      integers: ['Attendance', 'PT_Deals_Sold'],
+      integers: ['Attendance', 'PT_Tickets_Sold'],
       decimals: [],
       currency: ['Est_Partner_Sharing', 'Est_LBA_Profit'],
       percent: [],
@@ -10178,7 +10298,7 @@ const INVENTORY_SCHEMA_V1 = Object.freeze({
       widths: [245, 390, 420],
       dropdowns: {}, checkboxes: [], integers: [], decimals: [], currency: [], percent: [], formulas: {},
       initialRows: [
-        ['Schema_Version', '2.0', 'Current inventory workbook schema version.'],
+        ['Schema_Version', '2.1', 'Current inventory workbook schema version.'],
         ['Inventory_Admin', 'bingo@lafayetteband.org', 'Administrative account for the LBA Bingo inventory system.'],
         ['Inventory_Start_Date', '', 'Go-live date for automated inventory tracking.'],
         ['Default_Usage_Window', '10', 'Default number of recent sessions used for moving usage averages.'],
@@ -10190,6 +10310,11 @@ const INVENTORY_SCHEMA_V1 = Object.freeze({
         ['Friday_Paperwork_Folder_ID', '', 'Active Friday session-paperwork folder.'],
         ['Sunday_Paperwork_Folder_ID', '', 'Active Sunday session-paperwork folder.'],
         ['Paperwork_Template_Folder_ID', '', 'Folder containing Bingo paperwork templates.'],
+        ['Session_Summary_Sheet_Name', 'Profit Estimate', 'Worksheet containing archived-session summary data.'],
+        ['Session_Attendance_Cell', 'D7', 'Cell containing total session attendance.'],
+        ['Session_PT_Tickets_Sold_Cell', 'C21', 'Cell containing total pull-tab tickets sold.'],
+        ['Session_Partner_Sharing_Cell', 'D34', 'Cell containing estimated partner sharing.'],
+        ['Session_LBA_Profit_Cell', 'D35', 'Cell containing estimated LBA profit.'],
       ],
     },
   }),
@@ -10916,13 +11041,52 @@ function applySchemaV200Patch() {
 
 
 ================================================================
+FILE: SchemaPatchV210.js
+================================================================
+
+/**
+ * SchemaPatchV210.js
+ * One-time v2.1 migration for session-summary settings and PT ticket totals.
+ */
+function applySchemaV210Patch() {
+  assertAdvancedSheetsService_();
+  const sessions = getSheetOrThrow_('Sessions');
+  const headerMap = getHeaderMap_(sessions);
+  if ('PT_Deals_Sold' in headerMap) {
+    sessions.getRange(1, headerMap.PT_Deals_Sold + 1).setValue('PT_Tickets_Sold');
+    invalidateInventoryHeaderCache_(sessions);
+    invalidateRecordCache_('Sessions');
+    const table = getNativeTableForSheet_(sessions);
+    if (!table) throw new Error('Sessions native Table was not found.');
+    const updatedTable = JSON.parse(JSON.stringify(table));
+    const property = (updatedTable.columnProperties || []).find((item) => {
+      return Number(item.columnIndex) === Number(headerMap.PT_Deals_Sold);
+    });
+    if (property) property.columnName = 'PT_Tickets_Sold';
+    Sheets.Spreadsheets.batchUpdate({requests: [{updateTable: {
+      table: updatedTable,
+      fields: 'columnProperties'
+    }}]}, getInventorySpreadsheet_().getId());
+  }
+  restoreMissingV1Settings_();
+  const schemaVersion = getRecords_('Settings').find((row) => {
+    return String(row.Setting) === 'Schema_Version';
+  });
+  if (!schemaVersion) throw new Error('Settings.Schema_Version was not found.');
+  updateRecordRow_('Settings', schemaVersion._rowNumber, {Value: '2.1'});
+  SpreadsheetApp.flush();
+  return {ok: true, version: '2.1'};
+}
+
+
+================================================================
 FILE: Sessions.js
 ================================================================
 
 /**
  * Sessions.js
  * Archived-session summaries and rolling dashboard analytics.
- * Current as of v2.0.
+ * Current as of v2.1.
  */
 const ARCHIVED_SESSIONS_SHEET = 'Sessions';
 const ARCHIVED_SESSION_TYPES = ['Thursday', 'Friday', 'Sunday'];
@@ -10965,16 +11129,13 @@ function buildArchivedSessionRecord_(context, inventoryResult, spreadsheet) {
   const salesByGame = Object.keys(suppliedSales).length
     ? Object.assign({}, suppliedSales)
     : getArchivedSessionPTSalesFromTransactions_(context.sessionId);
-  const totalPTDeals = Object.values(salesByGame).reduce((total, value) => {
-    return total + Number(value || 0);
-  }, 0);
   return {
     Session_ID: normalizeText_(context.sessionId),
     Session_Date: context.date,
     Session_Type: context.label,
     Archived_At: now_(),
     Attendance: summary.attendance,
-    PT_Deals_Sold: totalPTDeals,
+    PT_Tickets_Sold: summary.ptTicketsSold,
     Est_Partner_Sharing: summary.partnerSharing,
     Est_LBA_Profit: summary.lbaProfit,
     PT_Sales_By_Game_JSON: JSON.stringify(salesByGame),
@@ -10982,17 +11143,43 @@ function buildArchivedSessionRecord_(context, inventoryResult, spreadsheet) {
   };
 }
 
-function readArchivedSessionSummary_(spreadsheet) {
-  const sheet = spreadsheet.getSheetByName('Profit Estimate');
-  if (!sheet) {
-    throw new Error('Required worksheet Profit Estimate is missing.');
-  }
-  const values = sheet.getRange('D7:D35').getValues();
-  return {
-    attendance: values[0][0],
-    partnerSharing: values[27][0],
-    lbaProfit: values[28][0]
+function getRequiredSessionSummarySettings_() {
+  const settings = getSettingsMap_();
+  const keys = {
+    sheetName: ['Session_Summary_Sheet_Name', 'Profit Estimate'],
+    attendance: ['Session_Attendance_Cell', 'D7'],
+    ptTicketsSold: ['Session_PT_Tickets_Sold_Cell', 'C21'],
+    partnerSharing: ['Session_Partner_Sharing_Cell', 'D34'],
+    lbaProfit: ['Session_LBA_Profit_Cell', 'D35']
   };
+  const result = {};
+  Object.entries(keys).forEach(([name, definition]) => {
+    const value = normalizeText_(settings[definition[0]] || definition[1]);
+    if (!value) throw new Error(`Setting ${definition[0]} is required.`);
+    result[name] = value;
+  });
+  return result;
+}
+function readArchivedSessionSummary_(spreadsheet) {
+  const settings = getRequiredSessionSummarySettings_();
+  const sheet = spreadsheet.getSheetByName(settings.sheetName);
+  if (!sheet) throw new Error(`Required worksheet ${settings.sheetName} is missing.`);
+  let ranges;
+  try {
+    ranges = sheet.getRangeList([settings.attendance, settings.ptTicketsSold,
+      settings.partnerSharing, settings.lbaProfit]).getRanges();
+  } catch (error) {
+    throw new Error(`A configured session-summary cell is invalid: ${error.message}`);
+  }
+  const values = ranges.map((range) => range.getValue());
+  const labels = ['Attendance', 'PT Tickets Sold', 'Partner Sharing', 'LBA Profit'];
+  values.forEach((value, index) => {
+    if (value === '' || !Number.isFinite(Number(value)) || Number(value) < 0) {
+      throw new Error(`${labels[index]} must be a nonnegative number in ${settings.sheetName}.`);
+    }
+  });
+  return {attendance:Number(values[0]), ptTicketsSold:Number(values[1]),
+    partnerSharing:Number(values[2]), lbaProfit:Number(values[3])};
 }
 
 function appendArchivedSession_(record) {
