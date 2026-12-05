@@ -130,19 +130,42 @@ function sessionDateTime_(value) {
   return isNaN(parsed.getTime()) ? 0 : parsed.getTime();
 }
 
-function summarizePTSalesPerWeek_(sessions) {
-  const totals = new Map();
-  selectDashboardSessionWindow_(sessions).forEach((session) => {
-    const sales = parseSessionPTSales_(session.PT_Sales_By_Game_JSON);
-    Object.entries(sales).forEach(([gameId, quantity]) => {
-      totals.set(gameId, (totals.get(gameId) || 0) + Number(quantity || 0));
+/**
+ * Estimate weekly demand as the sum of the average sales for each session type.
+ * The caller supplies up to four recent sessions per type. A type with no
+ * recorded sessions contributes zero; recorded zero-sales sessions still count.
+ */
+function summarizeSessionSalesPerWeek_(selectedSessions, salesForSession) {
+  const sessionCounts = new Map();
+  const salesByProduct = new Map();
+
+  selectedSessions.forEach((session) => {
+    const type = String(session.Session_Type);
+    sessionCounts.set(type, (sessionCounts.get(type) || 0) + 1);
+
+    Object.entries(salesForSession(session)).forEach(([productId, quantity]) => {
+      if (!salesByProduct.has(productId)) salesByProduct.set(productId, new Map());
+      const byType = salesByProduct.get(productId);
+      byType.set(type, (byType.get(type) || 0) + Number(quantity || 0));
     });
   });
+
   const perWeek = new Map();
-  totals.forEach((quantity, gameId) => {
-    perWeek.set(gameId, quantity / ARCHIVED_SESSION_WINDOW_PER_TYPE);
+  salesByProduct.forEach((byType, productId) => {
+    let weeklySales = 0;
+    byType.forEach((quantity, type) => {
+      weeklySales += quantity / sessionCounts.get(type);
+    });
+    perWeek.set(productId, weeklySales);
   });
   return perWeek;
+}
+
+function summarizePTSalesPerWeek_(sessions) {
+  return summarizeSessionSalesPerWeek_(
+    selectDashboardSessionWindow_(sessions),
+    (session) => parseSessionPTSales_(session.PT_Sales_By_Game_JSON)
+  );
 }
 
 function getMostRecentArchivedSession_(sessions) {

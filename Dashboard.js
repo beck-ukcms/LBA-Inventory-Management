@@ -14,7 +14,7 @@ function getDashboardData() {
   const latestSession = getMostRecentArchivedSession_(archivedSessions);
   const latestSessionType = latestSession ? String(latestSession.Session_Type) : '';
   const selectedIds = new Set(selectedSessions.map((row) => String(row.Session_ID)));
-  const paperSold = new Map();
+  const paperSoldBySession = new Map();
   if (selectedIds.size) {
     visitTransactionsNewestFirst_(
       ['Inventory_Type', 'Product_ID', 'Transaction_Type', 'Quantity_Change', 'Session_ID'],
@@ -24,12 +24,18 @@ function getDashboardData() {
         if (String(transaction.Inventory_Type) === 'Paper' &&
             String(transaction.Transaction_Type) === 'Sold') {
           const key = String(transaction.Product_ID);
-          paperSold.set(key, (paperSold.get(key) || 0) - Number(transaction.Quantity_Change || 0));
+          if (!paperSoldBySession.has(sessionId)) paperSoldBySession.set(sessionId, {});
+          const sessionSales = paperSoldBySession.get(sessionId);
+          sessionSales[key] = (sessionSales[key] || 0) - Number(transaction.Quantity_Change || 0);
         }
         return false;
       }
     );
   }
+  const paperSoldPerWeek = summarizeSessionSalesPerWeek_(
+    selectedSessions,
+    (session) => paperSoldBySession.get(String(session.Session_ID)) || {}
+  );
   const pt = games.map((game) => {
     const targets = desiredPTTargetsForSession_(game, latestSessionType);
     return {
@@ -49,9 +55,7 @@ function getDashboardData() {
     label: `${row.Short_Name} - ${row.Description}`,
     packsOnHand: Number(row.Qty_On_Hand || 0),
     targetOnHand: Number(row.Target_On_Hand || 0),
-    soldPerWeek: selectedSessions.length
-      ? (paperSold.get(String(row.Paper_ID)) || 0) / ARCHIVED_SESSION_WINDOW_PER_TYPE
-      : 0,
+    soldPerWeek: paperSoldPerWeek.get(String(row.Paper_ID)) || 0,
     netProfitPerDollar: Number(row.Net_Income_Per_Patron_Dollar || 0),
     packsPerCase: Number(row.Packs_Per_Case || 0)
   })).sort((a, b) => b.soldPerWeek - a.soldPerWeek || a.label.localeCompare(b.label));

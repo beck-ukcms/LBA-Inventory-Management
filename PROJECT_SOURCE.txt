@@ -1,5 +1,5 @@
 ================================================================
-GIT COMMIT: b070b7baeffb310fc163862451d190dfc2e54dc4
+GIT COMMIT: b917171aa6856b0a7d5b4e845ec5af1657057db0
 ================================================================
 
 ================================================================
@@ -779,8 +779,65 @@ function dashboardHealthClass(current, target) {
   return 'dashboard-health-red';
 }
 
+function dashboardProfitColorScale(ptRows) {
+  const values = (ptRows || [])
+    .map((row) => Number(row.netProfitPerDollar))
+    .filter((value) => Number.isFinite(value));
+  if (!values.length) {
+    return null;
+  }
+  const mean = values.reduce((total, value) => total + value, 0) /
+    values.length;
+  const variance = values.reduce((total, value) => {
+    return total + Math.pow(value - mean, 2);
+  }, 0) / values.length;
+  return {
+    mean: mean,
+    standardDeviation: Math.sqrt(variance)
+  };
+}
+function interpolateDashboardColor(first, second, fraction) {
+  const clampedFraction = Math.max(0, Math.min(1, fraction));
+  const channels = first.map((channel, index) => {
+    return Math.round(
+      channel + (second[index] - channel) * clampedFraction
+    );
+  });
+  return `rgb(${channels.join(', ')})`;
+}
+function dashboardProfitBackground(value, scale) {
+  const profit = Number(value);
+  if (
+    !scale ||
+    !Number.isFinite(profit) ||
+    !Number.isFinite(scale.standardDeviation) ||
+    scale.standardDeviation === 0
+  ) {
+    return '#ffffff';
+  }
+  const standardScore = Math.max(
+    -2,
+    Math.min(2, (profit - scale.mean) / scale.standardDeviation)
+  );
+  const red = [244, 204, 204];
+  const white = [255, 255, 255];
+  const green = [217, 234, 211];
+  if (standardScore < 0) {
+    return interpolateDashboardColor(
+      red,
+      white,
+      (standardScore + 2) / 2
+    );
+  }
+  return interpolateDashboardColor(
+    white,
+    green,
+    standardScore / 2
+  );
+}
 function renderDashboard(){
- $('dashboard-pt-rows').innerHTML=DASHBOARD_DATA.pt.map(x=>`<tr><td>${escapeHtml(x.label)}</td><td class="${dashboardHealthClass(x.onHand,x.targetOnHand)}">${x.onHand} (${x.targetOnHand})</td><td class="${dashboardHealthClass(x.bundled,x.targetBundled)}">${x.bundled} (${x.targetBundled})</td><td>${x.soldPerWeek.toFixed(1)}</td><td>$${x.netProfitPerDollar.toFixed(2)}</td><td><input class="dashboard-pt-order" data-id="${escapeHtml(x.gameId)}" type="number" min="0" step="1"></td></tr>`).join('');
+ const ptProfitScale=dashboardProfitColorScale(DASHBOARD_DATA.pt);
+ $('dashboard-pt-rows').innerHTML=DASHBOARD_DATA.pt.map(x=>`<tr><td>${escapeHtml(x.label)}</td><td class="${dashboardHealthClass(x.onHand,x.targetOnHand)}">${x.onHand} (${x.targetOnHand})</td><td class="${dashboardHealthClass(x.bundled,x.targetBundled)}">${x.bundled} (${x.targetBundled})</td><td>${x.soldPerWeek.toFixed(1)}</td><td style="background-color: ${dashboardProfitBackground(x.netProfitPerDollar,ptProfitScale)};">$${x.netProfitPerDollar.toFixed(2)}</td><td><input class="dashboard-pt-order" data-id="${escapeHtml(x.gameId)}" type="number" min="0" step="1"></td></tr>`).join('');
  $('dashboard-paper-rows').innerHTML=DASHBOARD_DATA.paper.map(x=>`<tr><td>${escapeHtml(x.label)}</td><td class="${dashboardHealthClass(x.packsOnHand,x.targetOnHand)}">${x.packsOnHand} (${x.targetOnHand})</td><td>${x.soldPerWeek.toFixed(1)}</td><td>$${x.netProfitPerDollar.toFixed(2)}</td><td><input class="dashboard-paper-order" data-id="${escapeHtml(x.paperId)}" type="number" min="0" step="1"></td></tr>`).join('');
 }
 function collectDashboardOrder(){return{pt:[...document.querySelectorAll('.dashboard-pt-order')].filter(x=>Number(x.value)>0).map(x=>({gameId:x.dataset.id,quantity:Number(x.value)})),paper:[...document.querySelectorAll('.dashboard-paper-order')].filter(x=>Number(x.value)>0).map(x=>({paperId:x.dataset.id,quantity:Number(x.value)}))}}
